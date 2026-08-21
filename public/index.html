@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signalement travaux — MABUCIG</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="root"><div class="loading">Chargement…</div></div>
+<script>
+(function () {
+  let sessionId = sessionStorage.getItem('permis_session_id');
+  if (!sessionId) {
+    sessionId = 'V-' + Math.floor(1000 + Math.random() * 9000);
+    sessionStorage.setItem('permis_session_id', sessionId);
+  }
+
+  let activeTab = 'signaler';
+  let tickets = [];
+  let confirmTicket = null;
+  let duplicateInfo = null;
+  let pendingReport = null;
+  let modalTicket = null;
+  let lookupId = '';
+  let lookupResult = null;
+  let lookupError = null;
+  let toastMsg = null;
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function statusLabel(s) {
+    return s === 'nouveau' ? 'Nouveau' : s === 'en_cours' ? 'En cours' : s === 'annulee' ? 'Annulée' : 'Déjà fait';
+  }
+  function timeAgo(ts) {
+    const diff = Math.max(0, Date.now() - ts);
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return "à l'instant";
+    if (min < 60) return min + ' min';
+    const h = Math.floor(min / 60);
+    if (h < 24) return h + ' h';
+    return Math.floor(h / 24) + ' j';
+  }
+  function showToast(msg) {
+    toastMsg = msg;
+    render();
+    setTimeout(() => { toastMsg = null; render(); }, 2600);
+  }
+
+  async function fetchTickets() {
+    try {
+      const res = await fetch('/api/tickets');
+      tickets = await res.json();
+    } catch (e) { showToast('Connexion au serveur impossible'); }
+  }
+
+  function tagCardHtml(t) {
+    return `
+      <div class="tag-card" data-open="${t.id}">
+        <div class="tag-top">
+          <span class="tag-id">${t.id}</span>
+          <span class="badge badge-${t.status}">${statusLabel(t.status)}</span>
+        </div>
+        <p class="tag-desc">${escapeHtml(t.description)}</p>
+        <p class="tag-meta">Signalée il y a ${timeAgo(t.createdAt)}</p>
+      </div>
+    `;
+  }
+
+  function modalHtml() {
+    if (!modalTicket) return '';
+    const t = modalTicket;
+    const isMine = t.sessionId === sessionId;
+    return `
+      <div class="overlay" id="overlay">
+        <div class="modal">
+          <h3>${t.id}</h3>
+          <span class="badge badge-${t.status}">${statusLabel(t.status)}</span>
+          <p class="field-label">Description</p><p class="field-value">${escapeHtml(t.description)}</p>
+          <p class="field-label">Outils</p><p class="field-value">${escapeHtml(t.tools)}</p>
+          <p class="field-label">Historique</p>
+          <div class="history-list">
+            ${(t.history || []).slice().reverse().map(h => `
+              <div class="history-item">
+                <span class="history-dot badge-${h.status}"></span>
+                <div><p class="history-label">${escapeHtml(h.label)}</p><p class="history-time">il y a ${timeAgo(h.at)}</p></div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="modal-actions">
+            ${isMine && (t.status === 'nouveau' || t.status === 'en_cours') ? `<button class="btn btn-secondary" style="background:var(--danger);" id="act-annuler">Annuler ma demande</button>` : ''}
+            ${isMine && t.status !== 'deja_fait' && t.status !== 'annulee' ? `<button class="btn" style="background:var(--green);color:#fff;" id="act-fait">Marquer déjà fait</button>` : ''}
+            <button class="btn btn-ghost" id="act-close">Fermer</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById('root');
+    const myTickets = tickets.filter(t => t.sessionId === sessionId);
+    let body = '';
+
+    if (duplicateInfo) {
+      body = `
+        <div class="panel">
+          <p style="font-size:14px;margin:0 0 4px;font-weight:500;color:var(--danger);">Cette demande n'a pas été envoyée</p>
+          <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 14px;">Ce problème semble déjà signalé — inutile de créer un doublon.</p>
+          ${tagCardHtml(duplicateInfo)}
+          <button class="btn btn-secondary" id="btn-view-existing">Voir l'avancement de cette demande</button>
+          <button class="btn btn-ghost" id="btn-send-anyway" style="width:100%;margin-top:10px;">Ce n'est pas la même chose, envoyer quand même</button>
+        </div>
+      `;
+    } else if (confirmTicket) {
+      body = `
+        <div class="panel confirm-box">
+          <p style="color:var(--ink-soft);text-transform:uppercase;font-size:11px;font-family:'IBM Plex Mono',monospace;margin:0;">Demande enregistrée</p>
+          <div class="big-id">${confirmTicket.id}</div>
+          <p>Rendez-vous au bureau du responsable avec ce numéro.</p>
+          <button class="btn btn-secondary" id="btn-new-report">Signaler un autre travail</button>
+        </div>
+      `;
+    } else if (activeTab === 'signaler') {
+      body = `
+        <div class="panel">
+          <form id="report-form">
+            <label for="f-desc">Description du travail à faire</label>
+            <textarea id="f-desc" required placeholder="Que faut-il réparer / construire ? Où ?"></textarea>
+            <label for="f-tools">Outils / matériel jugés nécessaires</label>
+            <textarea id="f-tools" placeholder="Ex : clé à molette, échafaudage…"></textarea>
+            <button type="submit" class="btn btn-primary">Envoyer la demande</button>
+          </form>
+        </div>
+      `;
+    } else {
+      body = `
+        <p style="font-size:12px;color:var(--ink-soft);margin:0 0 14px;">Votre code de session : <strong>${sessionId}</strong></p>
+        ${myTickets.length ? myTickets.map(tagCardHtml).join('') : '<div class="empty panel">Aucune demande signalée depuis cet appareil pour l’instant.</div>'}
+        <div class="panel" style="margin-top:18px;">
+          <label for="f-lookup" style="margin-top:0;">Vous connaissez un n° de demande signalée par quelqu'un d'autre ?</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="f-lookup" placeholder="Ex : T-004" value="${escapeHtml(lookupId)}">
+            <button class="btn btn-ghost" id="btn-lookup" style="width:auto;margin-top:0;">Voir</button>
+          </div>
+          ${lookupError ? `<p style="color:var(--danger);font-size:12.5px;margin:8px 0 0;">${escapeHtml(lookupError)}</p>` : ''}
+          ${lookupResult ? `<div style="margin-top:12px;">${tagCardHtml(lookupResult)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    root.innerHTML = `
+      <div class="topbar">
+        <p class="eyebrow">MABUCIG · Permis de travail</p>
+        <h1>Signalement travaux</h1>
+        <p class="sub">Scannez, décrivez, suivez l'avancement</p>
+      </div>
+      <div class="wrap">
+        ${!confirmTicket && !duplicateInfo ? `
+          <div class="tabs">
+            <button class="tab-btn ${activeTab==='signaler'?'active':''}" id="tab-signaler">Signaler un travail</button>
+            <button class="tab-btn ${activeTab==='suivre'?'active':''}" id="tab-suivre">Suivre les demandes</button>
+          </div>
+        ` : '<div style="height:18px"></div>'}
+        ${body}
+      </div>
+      ${modalHtml()}
+      ${toastMsg ? `<div class="toast">${escapeHtml(toastMsg)}</div>` : ''}
+    `;
+
+    if (!confirmTicket && !duplicateInfo) {
+      document.getElementById('tab-signaler').onclick = () => { activeTab = 'signaler'; render(); };
+      document.getElementById('tab-suivre').onclick = async () => { activeTab = 'suivre'; await fetchTickets(); render(); };
+    }
+    const form = document.getElementById('report-form');
+    if (form) form.onsubmit = async (e) => {
+      e.preventDefault();
+      const description = document.getElementById('f-desc').value.trim();
+      const tools = document.getElementById('f-tools').value.trim();
+      if (!description) return;
+      const res = await fetch('/api/tickets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description, tools, sessionId })
+      });
+      if (res.status === 409) {
+        const data = await res.json();
+        duplicateInfo = data.ticket;
+        pendingReport = { description, tools };
+      } else if (res.ok) {
+        confirmTicket = await res.json();
+      } else {
+        showToast('Erreur lors de l’envoi');
+      }
+      render();
+    };
+    const btnNew = document.getElementById('btn-new-report');
+    if (btnNew) btnNew.onclick = () => { confirmTicket = null; activeTab = 'signaler'; render(); };
+    const btnViewExisting = document.getElementById('btn-view-existing');
+    if (btnViewExisting) btnViewExisting.onclick = async () => {
+      lookupResult = duplicateInfo; lookupId = duplicateInfo.id;
+      duplicateInfo = null; pendingReport = null; activeTab = 'suivre';
+      await fetchTickets(); render();
+    };
+    const btnSendAnyway = document.getElementById('btn-send-anyway');
+    if (btnSendAnyway) btnSendAnyway.onclick = async () => {
+      const res = await fetch('/api/tickets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...pendingReport, sessionId, force: true })
+      });
+      // en cas de nouveau doublon détecté entretemps on force quand même côté serveur
+      confirmTicket = res.ok ? await res.json() : null;
+      duplicateInfo = null; pendingReport = null;
+      render();
+    };
+    const btnLookup = document.getElementById('btn-lookup');
+    if (btnLookup) btnLookup.onclick = async () => {
+      const val = document.getElementById('f-lookup').value.trim().toUpperCase();
+      lookupId = val;
+      if (!val) { lookupResult = null; lookupError = null; render(); return; }
+      await fetchTickets();
+      const found = tickets.find(t => t.id === val);
+      lookupResult = found || null;
+      lookupError = found ? null : 'Aucune demande avec ce numéro.';
+      render();
+    };
+
+    document.querySelectorAll('[data-open]').forEach(el => {
+      el.onclick = () => { modalTicket = tickets.find(t => t.id === el.getAttribute('data-open')); render(); };
+    });
+    const overlay = document.getElementById('overlay');
+    if (overlay) overlay.onclick = (e) => { if (e.target.id === 'overlay') { modalTicket = null; render(); } };
+    const closeBtn = document.getElementById('act-close');
+    if (closeBtn) closeBtn.onclick = () => { modalTicket = null; render(); };
+    const annulerBtn = document.getElementById('act-annuler');
+    if (annulerBtn) annulerBtn.onclick = () => changeStatus(modalTicket.id, 'annulee');
+    const faitBtn = document.getElementById('act-fait');
+    if (faitBtn) faitBtn.onclick = () => changeStatus(modalTicket.id, 'deja_fait');
+  }
+
+  async function changeStatus(id, status) {
+    const res = await fetch('/api/tickets/' + id + '/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, sessionId })
+    });
+    if (res.ok) {
+      const updated = await res.json();
+      await fetchTickets();
+      modalTicket = updated;
+      showToast(status === 'annulee' ? 'Demande annulée' : 'Statut mis à jour');
+    } else {
+      const err = await res.json();
+      showToast(err.error || 'Action refusée');
+    }
+    render();
+  }
+
+  (async function init() {
+    await fetchTickets();
+    render();
+    setInterval(async () => { if (!modalTicket) { await fetchTickets(); render(); } }, 6000);
+  })();
+})();
+</script>
+</body>
+</html>

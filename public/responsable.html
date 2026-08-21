@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bureau des permis — Responsable</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="root"><div class="loading">Chargement…</div></div>
+<script>
+(function () {
+  let key = sessionStorage.getItem('permis_responsable_key') || '';
+  let tickets = [];
+  let modalTicket = null;
+  let toastMsg = null;
+  let seenIds = null;
+  let keyError = null;
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function statusLabel(s) {
+    return s === 'nouveau' ? 'Nouveau' : s === 'en_cours' ? 'En cours' : s === 'annulee' ? 'Annulée' : 'Déjà fait';
+  }
+  function timeAgo(ts) {
+    const diff = Math.max(0, Date.now() - ts);
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return "à l'instant";
+    if (min < 60) return min + ' min';
+    const h = Math.floor(min / 60);
+    if (h < 24) return h + ' h';
+    return Math.floor(h / 24) + ' j';
+  }
+  function showToast(msg) { toastMsg = msg; render(); setTimeout(() => { toastMsg = null; render(); }, 2600); }
+
+  async function checkKey(k) {
+    const res = await fetch('/api/check-key', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k })
+    });
+    const data = await res.json();
+    return data.valid;
+  }
+
+  async function fetchTickets() {
+    try {
+      const res = await fetch('/api/tickets');
+      tickets = await res.json();
+    } catch (e) { showToast('Connexion au serveur impossible'); }
+  }
+
+  function tagCardHtml(t) {
+    return `
+      <div class="tag-card" data-open="${t.id}">
+        <div class="tag-top"><span class="tag-id">${t.id}</span><span class="badge badge-${t.status}">${statusLabel(t.status)}</span></div>
+        <p class="tag-desc">${escapeHtml(t.description)}</p>
+        <p class="tag-meta">Signalée il y a ${timeAgo(t.createdAt)}</p>
+      </div>
+    `;
+  }
+
+  function modalHtml() {
+    if (!modalTicket) return '';
+    const t = modalTicket;
+    return `
+      <div class="overlay" id="overlay">
+        <div class="modal">
+          <h3>${t.id}</h3>
+          <span class="badge badge-${t.status}">${statusLabel(t.status)}</span>
+          <p class="field-label">Description</p><p class="field-value">${escapeHtml(t.description)}</p>
+          <p class="field-label">Outils</p><p class="field-value">${escapeHtml(t.tools)}</p>
+          <p class="field-label">Historique</p>
+          <div class="history-list">
+            ${(t.history || []).slice().reverse().map(h => `
+              <div class="history-item"><span class="history-dot badge-${h.status}"></span>
+              <div><p class="history-label">${escapeHtml(h.label)}</p><p class="history-time">il y a ${timeAgo(h.at)}</p></div></div>
+            `).join('')}
+          </div>
+          <div class="modal-actions">
+            ${t.status === 'nouveau' ? `<button class="btn btn-secondary" id="act-encours">Vérifié — Mettre en cours</button>` : ''}
+            ${t.status !== 'deja_fait' && t.status !== 'annulee' ? `<button class="btn" style="background:var(--green);color:#fff;" id="act-fait">Marquer déjà fait</button>` : ''}
+            <button class="btn btn-ghost" id="act-close">Fermer</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderGate() {
+    document.getElementById('root').innerHTML = `
+      <div class="key-gate">
+        <p class="eyebrow" style="font-family:'IBM Plex Mono',monospace;color:var(--ink-soft);text-transform:uppercase;font-size:11px;">Accès responsable</p>
+        <h2 style="font-family:'Oswald',sans-serif;text-transform:uppercase;">Bureau des permis</h2>
+        <input type="text" id="f-key" placeholder="Clé d'accès" style="width:100%;border:1.5px solid var(--line);border-radius:4px;padding:10px 11px;margin-top:10px;">
+        ${keyError ? `<p style="color:var(--danger);font-size:12.5px;margin-top:8px;">${escapeHtml(keyError)}</p>` : ''}
+        <button class="btn btn-primary" id="btn-enter">Entrer</button>
+      </div>
+    `;
+    document.getElementById('btn-enter').onclick = async () => {
+      const val = document.getElementById('f-key').value.trim();
+      const valid = await checkKey(val);
+      if (valid) {
+        key = val;
+        sessionStorage.setItem('permis_responsable_key', val);
+        keyError = null;
+        await fetchTickets();
+        render();
+      } else {
+        keyError = 'Clé incorrecte.';
+        renderGate();
+      }
+    };
+  }
+
+  function render() {
+    if (!key) { renderGate(); return; }
+    const root = document.getElementById('root');
+    if (seenIds === null) seenIds = new Set(tickets.map(t => t.id));
+    const unseen = tickets.filter(t => !seenIds.has(t.id));
+    const cols = [
+      { key: 'nouveau', label: 'Nouveau', color: 'var(--amber)' },
+      { key: 'en_cours', label: 'En cours', color: 'var(--steel)' },
+      { key: 'deja_fait', label: 'Déjà fait', color: 'var(--green)' }
+    ];
+
+    root.innerHTML = `
+      <div class="topbar">
+        <p class="eyebrow">Accès responsable</p>
+        <h1>Bureau des permis</h1>
+        <p class="sub">Traitez les demandes, mettez à jour leur avancement</p>
+      </div>
+      <div class="wrap">
+        ${unseen.length ? `
+          <div class="alert-banner">
+            <span>${unseen.length} nouvelle${unseen.length>1?'s':''} demande${unseen.length>1?'s':''} (${unseen.map(t=>t.id).join(', ')})</span>
+            <button id="btn-ack-alert">Vu</button>
+          </div>` : ''}
+        <div class="toolbar" style="margin-top:${unseen.length?'0':'18px'};">
+          <span style="font-size:13px;color:var(--ink-soft)">${tickets.length} demande${tickets.length>1?'s':''} au total</span>
+          <button class="btn-ghost btn" id="btn-refresh" style="width:auto;margin-top:0;">Actualiser</button>
+        </div>
+        <div class="board">
+          ${cols.map(c => `
+            <div>
+              <div class="col-head" style="--col-color:${c.color}"><span>${c.label}</span><span class="col-count">${tickets.filter(t=>t.status===c.key).length}</span></div>
+              ${tickets.filter(t=>t.status===c.key).length ? tickets.filter(t=>t.status===c.key).map(tagCardHtml).join('') : '<div class="empty">—</div>'}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+      ${modalHtml()}
+      ${toastMsg ? `<div class="toast">${escapeHtml(toastMsg)}</div>` : ''}
+    `;
+
+    document.getElementById('btn-refresh').onclick = async () => { await fetchTickets(); render(); showToast('Tableau actualisé'); };
+    const ackBtn = document.getElementById('btn-ack-alert');
+    if (ackBtn) ackBtn.onclick = () => { tickets.forEach(t => seenIds.add(t.id)); render(); };
+    document.querySelectorAll('[data-open]').forEach(el => {
+      el.onclick = () => { modalTicket = tickets.find(t => t.id === el.getAttribute('data-open')); seenIds.add(modalTicket.id); render(); };
+    });
+    const overlay = document.getElementById('overlay');
+    if (overlay) overlay.onclick = (e) => { if (e.target.id === 'overlay') { modalTicket = null; render(); } };
+    const closeBtn = document.getElementById('act-close');
+    if (closeBtn) closeBtn.onclick = () => { modalTicket = null; render(); };
+    const encoursBtn = document.getElementById('act-encours');
+    if (encoursBtn) encoursBtn.onclick = () => changeStatus(modalTicket.id, 'en_cours');
+    const faitBtn = document.getElementById('act-fait');
+    if (faitBtn) faitBtn.onclick = () => changeStatus(modalTicket.id, 'deja_fait');
+  }
+
+  async function changeStatus(id, status) {
+    const res = await fetch('/api/tickets/' + id + '/status', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, key })
+    });
+    if (res.ok) {
+      const updated = await res.json();
+      await fetchTickets();
+      modalTicket = updated;
+      showToast('Statut mis à jour : ' + statusLabel(status));
+    } else {
+      const err = await res.json();
+      showToast(err.error || 'Action refusée');
+    }
+    render();
+  }
+
+  (async function init() {
+    if (key) { await fetchTickets(); }
+    render();
+    setInterval(async () => { if (key && !modalTicket) { await fetchTickets(); render(); } }, 6000);
+  })();
+})();
+</script>
+</body>
+</html>

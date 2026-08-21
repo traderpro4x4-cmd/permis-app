@@ -1,0 +1,12 @@
+{
+  "name": "permis-travail-usine",
+  "version": "1.0.0",
+  "description": "Plateforme de signalement de travaux et permis de travail pour usine, avec QR code",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
